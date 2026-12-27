@@ -1,2 +1,4 @@
 ---
-  - include_tasks: tasks_falco.yml
+# tasks file for sa_falco
+- name: Falco | Include falco installation tasks
+  ansible.builtin.include_tasks: tasks_falco.yml

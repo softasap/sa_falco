@@ -1,0 +1,74 @@
+---
+# Verify playbook for the docker scenario (what CI runs).
+# Containers share the HOST kernel — falco's service/driver tasks are
+# skipped via docker_test (host-isolation rule), so this verify checks
+# package + config layout + version only. No driver or systemd asserts.
+- name: Verify falco installation (docker)
+  hosts: all
+  gather_facts: true
+  become: true
+  tasks:
+    - name: Verify | Display role under test
+      ansible.builtin.debug:
+        var: role_under_test
+
+    - name: Verify | Collect package facts
+      ansible.builtin.package_facts:
+        manager: auto
+
+    - name: Verify | Assert falco package present
+      ansible.builtin.assert:
+        that:
+          - "'falco' in ansible_facts.packages"
+        fail_msg: "falco package is not installed"
+        success_msg: "falco package is installed"
+
+    - name: Verify | Stat falco layout paths
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      register: falco_layout
+      loop:
+        - /usr/bin/falco
+        - /etc/falco/falco.yaml
+      loop_control:
+        label: "{{ item }}"
+
+    - name: Verify | Assert falco layout exists
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists
+        fail_msg: "{{ item.item }} is missing"
+        success_msg: "{{ item.item }} exists"
+      loop: "{{ falco_layout.results }}"
+
+    - name: Verify | Report falco version
+      ansible.builtin.command: /usr/bin/falco --version
+      changed_when: false
+      register: falco_version_out
+
+    - name: Verify | Acceptance | Validate the rules engine (no driver in containers)
+      # falco -V validates rules offline; a syscall-only rule proves the
+      # rules engine is functional without touching the host kernel
+      ansible.builtin.copy:
+        dest: /tmp/molecule-acceptance.yaml
+        mode: "0644"
+        content: |
+          - rule: MOLECULE acceptance rule validation
+            desc: molecule acceptance test - minimal valid rule
+            condition: evt.type in (open, openat, openat2) and fd.name=/etc/falco/molecule-marker and evt.dir=< and evt.res=SUCCESS
+            output: "MOLECULE_ACCEPTANCE marker file read (user=%user.name command=%proc.cmdline event=%evt.type)"
+            priority: WARNING
+      become: true
+
+    - name: Verify | Acceptance | Assert rules engine validates the test rule
+      ansible.builtin.command: /usr/bin/falco -V /tmp/molecule-acceptance.yaml
+      changed_when: false
+      register: falco_validate
+
+    - name: Verify | Acceptance | Show rules validation
+      ansible.builtin.debug:
+        msg: "falco rules engine accepted the test rule: {{ falco_validate.stdout_lines | last | trim }}"
+
+    - name: Verify | Show falco version
+      ansible.builtin.debug:
+        msg: "{{ falco_version_out.stdout_lines | first | trim }}"

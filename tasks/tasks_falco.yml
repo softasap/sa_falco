@@ -1,135 +1,227 @@
 ---
-  - block:
+#  sa_falco: falco runtime security agent from the official falcosecurity
+#  package repositories (the legacy bintray repos died in 2021, and the
+#  pre-2026 GPG key 3672BA8F is revoked — see falco.org key rotation).
+#  NOTE: alpine/musl is not supported by upstream (falco requires
+#  glibc >= 2.28 and a kernel driver; no musl packages exist).
 
-    - name: Falco | Add GPG key to apt keyring
-      apt_key: url=https://falco.org/repo/falcosecurity-3672BA8F.asc  state=present
-      retries: 3
-      register: result
-      until: result is not failed
-      become: yes
-      tags:
-        - falco
+- name: Falco | Check if is installed
+  ansible.builtin.command: test -x /usr/bin/falco
+  ignore_errors: true
+  register: falco_present
+  changed_when: false
+  tags:
+    - falco
 
-    - name: Falco | Add Debian apt repository
-      apt_repository:
-        repo: "deb https://dl.bintray.com/falcosecurity/deb stable main"
-        state: present
-        update_cache: yes
-        filename: falcosecurity
-      retries: 3
-      register: result
-      until: result is not failed
-      become: yes
-      tags:
-        - falco
+- name: Falco | Add falcosecurity GPG key (Debian)
+  # 2026 key rotation: use falcosecurity-packages.asc (the old
+  # 3672BA8F key is revoked); armored key via signed-by, no gnupg needed
+  ansible.builtin.get_url:
+    url: https://falco.org/repo/falcosecurity-packages.asc
+    dest: /etc/apt/keyrings/falcosecurity-packages.asc
+    mode: "0644"
+  when:
+    - ansible_os_family == "Debian"
+    - falco_present is failed
+  become: true
+  tags:
+    - falco
 
-    - name: Falco | Install kernel packages (if available)
-      package:
-        name: "linux-headers-{{ ansible_kernel }}"
-        state: present
-      retries: 3
-      register: result
-      until: result is not failed
-      ignore_errors: true
-      become: yes
-      tags:
-        - falco
+- name: Falco | Ensure gpg is available for apt_repository
+  # apt_repository validates the new source via gpg even in signed-by
+  # mode; minimal Debian 13 images ship without it
+  ansible.builtin.package:
+    name: gnupg
+    state: present
+  when:
+    - ansible_os_family == "Debian"
+    - falco_present is failed
+  become: true
+  tags:
+    - falco
 
-    - name: Falco | Install packages
-      package:
-        name:
-          - falco
-          - jq
-        state: present
-      retries: 3
-      register: result
-      until: result is not failed
-      become: yes
-      tags:
-        - falco
+- name: Falco | Add falcosecurity apt repository
+  ansible.builtin.apt_repository:
+    repo: "deb [signed-by=/etc/apt/keyrings/falcosecurity-packages.asc] https://download.falco.org/packages/deb stable main"
+    state: present
+    filename: falcosecurity
+  when:
+    - ansible_os_family == "Debian"
+    - falco_present is failed
+  become: true
+  tags:
+    - falco
 
-    when: ansible_os_family == "Debian"
+- name: Falco | Install falco (Debian)
+  ansible.builtin.apt:
+    name: falco
+    state: present
+  environment:
+    FALCO_FRONTEND: noninteractive
+    FALCO_DRIVER_CHOICE: "{{ falco_driver_choice }}"
+    FALCOCTL_ENABLED: "{{ falcoctl_enabled }}"
+  when:
+    - ansible_os_family == "Debian"
+    - falco_present is failed
+  become: true
+  notify:
+    - Falco | Enable falco
+    - Falco | Restart falco
+  tags:
+    - falco
 
-  - block:
+- name: Falco | Add falcosecurity rpm repository (EL 9)
+  # official repo file: baseurl download.falco.org/packages/rpm + packages.asc key
+  ansible.builtin.get_url:
+    url: https://falco.org/repo/falcosecurity-rpm.repo
+    dest: /etc/yum.repos.d/falcosecurity.repo
+    mode: "0644"
+  when:
+    - ansible_os_family == "RedHat"
+    - falco_present is failed
+  become: true
+  tags:
+    - falco
 
-    - name: Falco | Yum repository
-      yum_repository:
-        name: falcosecurity-rpm
-        description: falcosecurity-rpm - packages by falcosecurity
-        baseurl: "https://dl.bintray.com/falcosecurity/rpm"
-        gpgcheck: yes
-        gpgkey: "https://falco.org/repo/falcosecurity-3672BA8F.asc"
-        enabled: yes
-      retries: 3
-      register: result
-      until: result is not failed
-      become: yes
-      tags:
-        - falco
+- name: Falco | Import falcosecurity rpm GPG key
+  ansible.builtin.rpm_key:
+    key: https://falco.org/repo/falcosecurity-packages.asc
+    state: present
+  when:
+    - ansible_os_family == "RedHat"
+    - falco_present is failed
+  become: true
+  tags:
+    - falco
 
-    - name: Falco | Enable Import RPM key
-      rpm_key:
-        key: "https://falco.org/repo/falcosecurity-3672BA8F.asc"
-        state: present
-      retries: 3
-      register: result
-      until: result is not failed
-      become: yes
-      tags:
-        - falco
+- name: Falco | Install falco (EL 9)
+  ansible.builtin.package:
+    name: falco
+    state: present
+  environment:
+    FALCO_FRONTEND: noninteractive
+    FALCO_DRIVER_CHOICE: "{{ falco_driver_choice }}"
+    FALCOCTL_ENABLED: "{{ falcoctl_enabled }}"
+  when:
+    - ansible_os_family == "RedHat"
+    - falco_present is failed
+  become: true
+  notify:
+    - Falco | Enable falco
+    - Falco | Restart falco
+  tags:
+    - falco
 
-    - name: Falco | Install kernel packages (if available)
-      package:
-        name: "kernel-devel-{{ ansible_kernel }}"
-        state: present
-      retries: 3
-      register: result
-      until: result is not failed
-      ignore_errors: true
-      become: yes
-      tags:
-        - falco
+- name: Falco | Stat vendor config
+  ansible.builtin.stat:
+    path: /etc/falco/falco.yaml
+  register: falco_vendor_yaml
+  tags:
+    - falco
 
-    - name: Falco | Epel dependency
-      package:
-        name: epel-release
-        state: present
-      become: yes
-      register: result
-      until: result is succeeded
-      retries: 3
+- name: Falco | Check vendor config is intact (has load_plugins, no legacy outputs block)
+  # the legacy role overwrote /etc/falco/falco.yaml wholesale, dropping
+  # load_plugins (required by the 0.40+ default ruleset) and adding an
+  # outputs: block that no longer passes the falco schema — detect both
+  ansible.builtin.shell: grep -q "^load_plugins:" /etc/falco/falco.yaml && ! grep -q "^outputs:" /etc/falco/falco.yaml
+  register: falco_vendor_intact
+  changed_when: false
+  failed_when: false
+  when: falco_vendor_yaml.stat.exists
+  tags:
+    - falco
 
-    - name: Falco | Install packages
-      package:
-        name:
-        - falco
-        state: present
-      retries: 3
-      register: result
-      until: result is not failed
-      become: yes
-      tags:
-        - falco
+- name: Falco | Remove damaged vendor config
+  # dpkg/rpm keep a modified conffile on reinstall — remove it so the
+  # reinstall step restores the packaged default
+  ansible.builtin.file:
+    path: /etc/falco/falco.yaml
+    state: absent
+  when:
+    - falco_vendor_yaml.stat.exists
+    - falco_vendor_intact.rc is defined
+    - falco_vendor_intact.rc != 0
+  become: true
+  changed_when: true
+  tags:
+    - falco
 
-    when: ansible_distribution == 'CentOS' or ansible_distribution == 'Red Hat Enterprise Linux'
+- name: Falco | Restore vendor config (Debian)
+  # noqa: command-instead-of-module — apt module cannot reinstall; the
+  # --force-confmiss flag restores the conffile removed above
+  ansible.builtin.command: apt-get install -y -o Dpkg::Options::=--force-confmiss --reinstall falco
+  environment:
+    FALCO_FRONTEND: noninteractive
+    FALCO_DRIVER_CHOICE: "{{ falco_driver_choice }}"
+    FALCOCTL_ENABLED: "{{ falcoctl_enabled }}"
+  when:
+    - ansible_os_family == "Debian"
+    - falco_vendor_yaml.stat.exists
+    - falco_vendor_intact.rc is defined
+    - falco_vendor_intact.rc != 0
+  become: true
+  changed_when: true
+  notify:
+    - Falco | Enable falco
+    - Falco | Restart falco
+  tags:
+    - falco
 
-  - name: Falco | Template root config
-    template:
-      src: "{{ falco_root_config_template }}"
-      dest: "/etc/falco/falco.yaml"
-    become: yes
-    tags:
-      - falco
+- name: Falco | Restore vendor config (EL 9)
+  ansible.builtin.command: dnf -y reinstall falco
+  environment:
+    FALCO_FRONTEND: noninteractive
+    FALCO_DRIVER_CHOICE: "{{ falco_driver_choice }}"
+    FALCOCTL_ENABLED: "{{ falcoctl_enabled }}"
+  when:
+    - ansible_os_family == "RedHat"
+    - falco_vendor_yaml.stat.exists
+    - falco_vendor_intact.rc is defined
+    - falco_vendor_intact.rc != 0
+  become: true
+  changed_when: true
+  notify:
+    - Falco | Enable falco
+    - Falco | Restart falco
+  tags:
+    - falco
 
-  - name: Falco | Enable service
-    service:
-      name: falco
-      state: started
-      enabled: yes
-    retries: 3
-    register: result
-    until: result is not failed
-    when: docker_test is not defined
-    become: yes
-    tags:
-      - falco
+- name: Falco | Ensure config.d directory exists
+  ansible.builtin.file:
+    path: /etc/falco/config.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  become: true
+  tags:
+    - falco
+
+- name: Falco | Template config drop-in
+  # deployed as a drop-in under /etc/falco/config.d (falco >= 0.38 loads it
+  # over the vendor falco.yaml) — the vendor config keeps load_plugins and
+  # other upstream keys; our template overrides only what it defines
+  ansible.builtin.template:
+    src: "{{ falco_root_config_template }}"
+    dest: /etc/falco/config.d/sa_falco.yaml
+    mode: "0640"
+  become: true
+  notify: Falco | Restart falco
+  tags:
+    - falco
+
+- name: Falco | Enable and start service
+  # skipped in containers (docker_test): falco needs a kernel driver and
+  # containers share the HOST kernel — never touch it from a container
+  ansible.builtin.service:
+    name: falco
+    state: started
+    enabled: true
+  retries: 3
+  delay: 10
+  register: falco_service
+  until: falco_service is not failed
+  when: docker_test is not defined
+  become: true
+  tags:
+    - falco
