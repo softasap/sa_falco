@@ -1,0 +1,19 @@
+---
+# handlers file for sa_falco
+- name: Falco | Enable falco
+  # the service unit is an alias (falco -> falco-modern-bpf/kmod); ensure
+  # enablement survives package presets
+  ansible.builtin.service:
+    name: falco
+    enabled: true
+  become: true
+  when: docker_test is not defined
+
+- name: Falco | Restart falco
+  # escalates per-task like the rest of the role (play has no global become);
+  # skipped in containers (docker_test) — host kernel must not be touched
+  ansible.builtin.service:
+    name: falco
+    state: restarted
+  become: true
+  when: docker_test is not defined

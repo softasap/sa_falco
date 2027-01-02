@@ -1,0 +1,136 @@
+---
+# Verify playbook for the default (libvirt) scenario.
+# falco is a kernel-driver daemon: assert package + config/rules layout,
+# service running + enabled (the running state proves the driver loaded),
+# and the version report — absolute binary path, become: true.
+- name: Verify falco installation
+  hosts: all
+  gather_facts: true
+  become: true
+  tasks:
+    - name: Verify | Display role under test
+      ansible.builtin.debug:
+        var: role_under_test
+
+    - name: Verify | Collect package facts
+      ansible.builtin.package_facts:
+        manager: auto
+
+    - name: Verify | Collect service facts
+      ansible.builtin.service_facts:
+
+    - name: Verify | Assert falco package present
+      ansible.builtin.assert:
+        that:
+          - "'falco' in ansible_facts.packages"
+        fail_msg: "falco package is not installed"
+        success_msg: "falco package is installed"
+
+    - name: Verify | Stat falco layout paths
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      register: falco_layout
+      loop:
+        - /usr/bin/falco
+        - /etc/falco/falco.yaml
+        - /etc/falco/config.d/sa_falco.yaml
+        - /etc/falco/falco_rules.yaml
+      loop_control:
+        label: "{{ item }}"
+
+    - name: Verify | Assert falco layout exists
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists
+        fail_msg: "{{ item.item }} is missing"
+        success_msg: "{{ item.item }} exists"
+      loop: "{{ falco_layout.results }}"
+
+    - name: Verify | Assert falco service is running and enabled
+      # assert the REAL unit (falco.service is an alias to
+      # falco-modern-bpf.service; service_facts reports the alias with a
+      # non-running state). Unit name comes from molecule host_vars.
+      ansible.builtin.assert:
+        that:
+          - ansible_facts.services[falco_service_unit].state == 'running'
+          - ansible_facts.services[falco_service_unit].status == 'enabled'
+        fail_msg: "falco service is not running/enabled — driver or config issue"
+        success_msg: "falco service is running (driver loaded)"
+      when: ansible_facts.services[falco_service_unit] is defined
+
+    - name: Verify | Deploy acceptance-test marker rule
+      # exercises the role's rules mechanism (the vendor rules_files include
+      # the /etc/falco/rules.d directory — falco expands only *.yaml files
+      # inside it); syscall-only fields, no plugin dependency
+      ansible.builtin.copy:
+        dest: /etc/falco/rules.d/molecule-acceptance.yaml
+        mode: "0644"
+        content: |
+          - rule: MOLECULE acceptance marker read
+            desc: molecule acceptance test - detects reads of the marker file
+            condition: evt.type in (open, openat, openat2) and fd.name=/etc/falco/molecule-marker and evt.dir=< and evt.res=SUCCESS
+            output: "MOLECULE_ACCEPTANCE marker file read (user=%user.name command=%proc.cmdline event=%evt.type)"
+            priority: WARNING
+      become: true
+
+    - name: Verify | Remove any stale non-yaml rule file
+      ansible.builtin.file:
+        path: /etc/falco/rules.d/molecule-acceptance.rules
+        state: absent
+      become: true
+
+    - name: Verify | Restart falco to load the acceptance rule
+      ansible.builtin.service:
+        name: falco
+        state: restarted
+      become: true
+
+    - name: Verify | Wait for falco to settle after restart
+      ansible.builtin.pause:
+        seconds: 10
+
+    - name: Verify | Acceptance | Create and read the marker file
+      # triggers the marker rule: an open of the marker path by a trusted
+      # process must be detected by the running falco instance
+      ansible.builtin.shell: |
+        touch /etc/falco/molecule-marker
+        sleep 1
+        cat /etc/falco/molecule-marker
+        sleep 1
+      become: true
+      changed_when: false
+
+    - name: Verify | Acceptance | Assert falco detected the marker read
+      # poll the event log (file_output is enabled by the role template);
+      # bounded wait — fail loudly if the detection never lands
+      ansible.builtin.command: grep -c MOLECULE_ACCEPTANCE /var/log/falco_events.log
+      become: true
+      changed_when: false
+      retries: 12
+      delay: 5
+      register: falco_acceptance
+      until: falco_acceptance is not failed and falco_acceptance.stdout | int > 0
+      failed_when: falco_acceptance is failed or falco_acceptance.stdout | int == 0
+
+    - name: Verify | Acceptance | Show detection evidence
+      ansible.builtin.command: grep MOLECULE_ACCEPTANCE /var/log/falco_events.log
+      become: true
+      changed_when: false
+      register: falco_acceptance_line
+
+    - name: Verify | Acceptance | Show the captured event
+      ansible.builtin.debug:
+        msg: "falco detected: {{ falco_acceptance_line.stdout_lines | first | trim }}"
+
+    - name: Verify | Report falco version
+      ansible.builtin.command: /usr/bin/falco --version
+      changed_when: false
+      register: falco_version_out
+
+    - name: Verify | Show falco version
+      ansible.builtin.debug:
+        msg: "{{ falco_version_out.stdout_lines | first | trim }}"
+
+    # NOTE: run privileged checks with become (already set on this play)
+    # and use absolute binary paths — the vagrant user's PATH may not
+    # include sbin directories.

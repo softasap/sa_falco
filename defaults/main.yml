@@ -1,1 +1,10 @@
+---
+# defaults file for sa_falco
 falco_root_config_template: templates/falco.yml.j2
+# kernel driver for the falco service: modern_ebpf (default; no compilation,
+# requires kernel >= 5.8 and BTF — all supported matrix kernels qualify) or
+# kmod (falcoctl builds/downloads a module; needs kernel headers)
+falco_driver_choice: modern_ebpf
+# falcoctl automatic ruleset updates — keep ENABLED: the default falco
+# ruleset requires the container plugin, which falcoctl installs/updates
+falcoctl_enabled: "yes"

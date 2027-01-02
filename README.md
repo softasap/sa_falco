@@ -1,8 +1,22 @@
 sa_falco
 ========
 
-[![Build Status](https://travis-ci.com/softasap/sa_falco.svg?branch=master)](https://travis-ci.com/softasap/sa_falco)
+[![Build Status](https://github.com/softasap/sa_falco/workflows/CI/badge.svg?event=push)](https://github.com/softasap/sa_falco/actions?query=workflow%3ACI)
 
+Installs [Falco](https://falco.org/), the cloud native runtime security tool
+for Linux, from the official falcosecurity package repositories and runs it
+as a systemd service. By default the role pins the **modern eBPF driver**
+(no kernel compilation, requires kernel >= 5.8 with BTF — all supported
+platform kernels qualify); switch to `kmod` via `falco_driver_choice`
+if you need the classic kernel module (falcoctl then builds/downloads it).
+
+Supported platforms: Ubuntu (jammy, noble), Debian (bookworm, trixie),
+Rocky Linux 9 — falco packages from `download.falco.org/packages`
+(the legacy `dl.bintray.com` repositories were shut down, and the old
+`3672BA8F` GPG key was revoked in the December 2025 key rotation; the role
+now uses the current `falcosecurity-packages.asc` key). Alpine/musl is
+intentionally NOT supported: falco requires glibc >= 2.28 and a kernel
+driver, and upstream ships no musl packages.
 
 Example of usage:
 
@@ -25,11 +39,24 @@ Advanced
 roles:
      - {
          role: "sa_falco",
-         falco_root_config_template: templates/falco.yml.j2
+         falco_root_config_template: templates/falco.yml.j2,
+         falco_driver_choice: "modern_ebpf", # or "kmod"
+         falcoctl_enabled: "no"              # automatic ruleset updates
        }
 
 
 ```
+
+Role variables (defaults, see `defaults/main.yml`):
+
+| Variable | Default | Purpose |
+|----------|---------|---------|
+| `falco_root_config_template` | `templates/falco.yml.j2` | falco.yaml deployed to `/etc/falco/falco.yaml` (use your own template to customize) |
+| `falco_driver_choice` | `modern_ebpf` | Kernel driver: `modern_ebpf` (no compilation) or `kmod` (falcoctl build/download) |
+| `falcoctl_enabled` | `"no"` | `yes` enables the falcoctl automatic ruleset-update service |
+
+In containers (`docker_test` defined) the service and driver tasks are
+skipped — containers share the host kernel, which must never be touched.
 
 Using with prometheus exporter
 ------------------------------
@@ -118,15 +145,15 @@ $ openssl rsa -passin pass:1234 -in server.key -out server.key
 ```
 
 Generate valid Client Key/Cert
-Run the following command:
 
 ```
 $ openssl genrsa -passout pass:1234 -des3 -out client.key 4096
 $ openssl req -passin pass:1234 -new -key client.key -out client.csr -subj  "/C=SP/ST=Italy/L=Ornavasso/O=Test/OU=Client/CN=localhost"
-$ openssl x509 -passin pass:1234 -req -days 365 -in client.csr -CA ca.crt -CAkey ca.key -set_serial 01 -out client.crt
+$ openssl x509 -req -passin pass:1234 -days 365 -in client.csr -CA ca.crt -CAkey ca.key -set_serial 01 -out client.crt
 ```
 
 Remove passphrase from Client Key
+
 Run the following command:
 
 ```
@@ -155,7 +182,8 @@ If you installed the `sa_falco` role using the command
    ansible-galaxy install softasap.sa_falco
 `
 
-the role will be available in the folder `softasap.sa_falco`
+the role will be available in the folder `roles/softasap.sa_falco`
+(with older galaxy clients: `library/softasap.sa_falco`).
 Please adjust the path accordingly.
 
 ```YAML
@@ -167,7 +195,31 @@ Please adjust the path accordingly.
 ```
 
 
+Testing (molecule)
+------------------
 
+Tests run through the repo Poetry environment (molecule 25.1.0, ansible 2.18.x):
+
+```
+poetry install
+make molecule-libvirt    # full cycle: ubuntu2404, debian13, rocky9 (KVM/libvirt)
+make molecule-docker     # full cycle: geerlingguy ubuntu2404 + ubuntu2604 containers
+```
+
+The libvirt (default) scenario verifies package install, config/rules
+layout and that the falco service is running with the modern eBPF driver
+loaded. The docker scenario is what GitHub Actions runs (no KVM on
+runners); it checks package + config + version only — containers share
+the host kernel, so service and driver tasks are skipped there.
+
+CI/CD
+-----
+
+`.github/workflows/ci.yml` lints (yamllint + ansible-lint, via the Poetry env)
+and runs the docker molecule scenario on pushes to master/develop and PRs.
+`.github/workflows/release.yml` imports the role into Ansible Galaxy on
+version tags — it needs the `GALAXY_API_KEY` repository secret
+(sync with `make galaxy-secret`).
 
 Copyright and license
 ---------------------
